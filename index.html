@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Космический робот</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 10% 0%,#443474,#0c1027 60%);color:#f6f4ff;font:16px system-ui,sans-serif;min-height:100vh;padding:24px}main{max-width:480px;margin:auto}small{letter-spacing:.16em;color:#bdabff}h1{font-size:36px;line-height:1.05;margin:12px 0}p{line-height:1.45}.card{background:#ffffff12;border:1px solid #ffffff24;border-radius:24px;padding:20px}.camera{position:relative;background:#11152d;border-radius:18px;overflow:hidden;aspect-ratio:4/3}video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}.hint{color:#c9c5e1;font-size:14px}button{border:0;border-radius:14px;padding:14px 18px;background:#ad8aff;color:#161132;font-weight:700;font-size:16px;cursor:pointer;width:100%;margin-top:10px}button:disabled{opacity:.45;cursor:default}.result{font-size:22px;font-weight:700;min-height:60px}.score{color:#c9bcff}footer{font-size:12px;color:#aaa6c9;margin-top:16px}
+</style>
+</head>
+<body><main>
+<small>✦ ИГРА С РОБОТОМ ✦</small>
+<h1>Космический<br>поединок</h1>
+<p>Камень, ножницы, бумага — покажите жест роботу!</p>
+<section class="card">
+<div class="camera"><video id="video" playsinline muted></video></div>
+<p id="status" class="hint">Включите камеру, затем начните раунд. Покажите одну руку целиком.</p>
+<button id="camera">Включить камеру</button>
+<button id="round" disabled>Сыграть раунд 🚀</button>
+<p id="result" class="result">🤖 Готов к игре?</p>
+<div id="score" class="score">Вы 0 : 0 Робот</div>
+</section>
+<footer>Видео обрабатывается на устройстве и не отправляется роботу.</footer>
+</main>
+<script>
+'Use strict';
+const el = id => document.getElementById(id);
+const names = ['✊ Камень', '✌️ Ножницы', '🖐️ Бумага'];
+const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/';
+let detector, stream, active = false, playing = false, bot = 0;
+let candidate = -1, since = 0, playerScore = 0, robotScore = 0;
+const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+const classify = points => {
+  const fingers = [[8,6],[12,10],[16,14],[20,18]].map(([tip,joint]) => distance(points[tip],points[0]) > distance(points[joint],points[0]) * 1.12);
+  if (fingers.every(Boolean)) return 2;
+  if (fingers[0] && fingers[1] && !fingers[2] && !fingers[3]) return 1;
+  if (fingers.every(x => !x)) return 0;
+  return -1;
+};
+const stopCamera = () => {
+  active = false; playing = false;
+  if (stream) stream.getTracks().forEach(track => track.stop());
+  stream = null; el('video').srcObject = null;
+  el('camera').textContent = 'Включить камеру'; el('round').disabled = true;
+};
+const showResult = results => {
+  if (!playing) return;
+  const points = results.multiHandLandmarks && results.multiHandLandmarks[0];
+  const move = points ? classify(points) : -1;
+  if (move !== candidate) { candidate = move; since = performance.now(); }
+  if (move < 0) { el('status').textContent = 'Покажите камень, ножницы или бумагу целой рукой.'; return; }
+  el('status').textContent = 'Вижу: ' + names[move] + '. Удерживайте жест...';
+  if (performance.now() - since < 1200) return;
+  playing = false;
+  const outcome = (move - bot + 3) % 3;
+  let message = 'Ничья!';
+  if (outcome === 2) { playerScore++; message = 'Вы победили! ✨'; }
+  if (outcome === 1) { robotScore++; message = 'Робот победил! 🤖'; }
+  el('result').textContent = names[move] + ' vs ' + names[bot] + ' — ' + message;
+  el('score').textContent = 'Вы ' + playerScore + ' : ' + robotScore + ' Робот';
+  el('status').textContent = 'Ещё раунд?'; el('round').disabled = false;
+};
+const loadHands = () => new Promise((resolve,reject) => {
+  const script = document.createElement('script'); script.src = base + 'hands.js';
+  script.onload = resolve; script.onerror = reject; document.head.appendChild(script);
+});
+const tick = async () => {
+  if (!active) return;
+  try { if (el('video').readyState >= 2) await detector.send({image: el('video')}); }
+  catch (error) { stopCamera(); el('status').textContent = 'Не удалось распознать руку. Попробуйте снова.'; return; }
+  if (active) requestAnimationFrame(tick);
+};
+el('camera').onclick = async () => {
+  if (active) { stopCamera(); el('status').textContent = 'Камера выключена.'; return; }
+  el('camera').disabled = true; el('status').textContent = 'Загружаем распознавание...';
+  try {
+    if (!window.Hands) await loadHands();
+    if (!detector) {
+      detector = new Hands({locateFile: file => base + file});
+      detector.setOptions({maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.7, minTrackingConfidence: 0.6});
+      detector.onResults(showResult);
+    }
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 15}}, audio: false});
+    el('video').srcObject = stream; await el('video').play();
+    active = true; el('camera').textContent = 'Выключить камеру'; el('round').disabled = false;
+    el('status').textContent = 'Камера готова. Начните раунд!'; requestAnimationFrame(tick);
+  } catch (error) {
+    stopCamera(); el('status').textContent = 'Камера или распознавание недоступны. Проверьте разрешение и соединение.';
+  } finally { el('camera').disabled = false; }
+};
+el('round').onclick = () => {
+  bot = Math.floor(Math.random() * 3); candidate = -1; since = 0; playing = true;
+  el('round').disabled = true; el('result').textContent = '🤖 Робот уже выбрал ход!';
+  el('status').textContent = 'Покажите жест и удерживайте его секунду.';
+};
+window.addEventListener('pagehide', stopCamera);
+</script></body></html>
